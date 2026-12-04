@@ -40,7 +40,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.0"
+INSTALLER_VERSION="1.0.1"   # 1.0.1: Agent-Installer im Home des Users starten (Codex-Find-Absturz, Live CT 204)
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
 PINNED_REF="v6.0.0"          # Release 2026-12-04 – Upstream-Stand beim Installer-Bau
@@ -600,10 +600,20 @@ fi
 if [ "${WITH_AGENTS}" = "true" ]; then
     echo ">>> Claude Code CLI (offizieller Native-Installer, als ${APP_USER}) ..."
     CLAUDE_BIN="${APP_HOME}/.local/bin/claude"
+    # Agent-Installers NIE im pct-exec-Arbeitsverzeichnis starten: das ist /root,
+    # den der App-User nicht betreten darf – `find` im Codex-Installer bricht dann
+    # mit "Failed to restore initial working directory" ab (Live-Fund CT 204).
+    # Deshalb per `sh -c 'cd "$HOME" && …'` im Home des Benutzers, mit vollem PATH
+    # (~/.local/bin, sonst meldet der Installer eine fehlende Shell-Integration).
+    AGENT_ENV="HOME=${APP_HOME} PATH=${APP_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
     if [ ! -x "${CLAUDE_BIN}" ]; then
         curl -fsSL --retry 3 --max-time 120 https://claude.ai/install.sh -o /tmp/claude-install.sh
-        if ! runuser -u "${APP_USER}" -- env HOME="${APP_HOME}" bash /tmp/claude-install.sh; then
-            die "Claude-Installer fehlgeschlagen (Exit $?) – Ausgabe oben prüfen."
+        chmod 0644 /tmp/claude-install.sh
+        rc=0
+        timeout 600 runuser -u "${APP_USER}" -- env ${AGENT_ENV} \
+            sh -c 'cd "$HOME" && bash /tmp/claude-install.sh' || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            die "Claude-Installer fehlgeschlagen (Exit ${rc}) – Ausgabe oben prüfen."
         fi
         rm -f /tmp/claude-install.sh
         if [ ! -x "${CLAUDE_BIN}" ]; then
@@ -622,8 +632,12 @@ if [ "${WITH_AGENTS}" = "true" ]; then
     CODEX_BIN="${APP_HOME}/.local/bin/codex"
     if [ ! -x "${CODEX_BIN}" ]; then
         curl -fsSL --retry 3 --max-time 120 https://chatgpt.com/codex/install.sh -o /tmp/codex-install.sh
-        if ! runuser -u "${APP_USER}" -- env HOME="${APP_HOME}" CODEX_NON_INTERACTIVE=true sh /tmp/codex-install.sh; then
-            die "Codex-Installer fehlgeschlagen (Exit $?) – Ausgabe oben prüfen."
+        chmod 0644 /tmp/codex-install.sh
+        rc=0
+        timeout 600 runuser -u "${APP_USER}" -- env ${AGENT_ENV} CODEX_NON_INTERACTIVE=true \
+            sh -c 'cd "$HOME" && sh /tmp/codex-install.sh' || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            die "Codex-Installer fehlgeschlagen (Exit ${rc}) – Ausgabe oben prüfen."
         fi
         rm -f /tmp/codex-install.sh
         if [ ! -x "${CODEX_BIN}" ]; then
