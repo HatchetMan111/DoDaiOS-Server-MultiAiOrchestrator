@@ -1,0 +1,22 @@
+[Unit]
+Description=Dodaios headless (Multi-Agenten-Orchestrierer, loopback :${APP_PORT})
+Documentation=https://github.com/${UPSTREAM_SLUG}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${APP_USER}
+Group=${APP_USER}
+WorkingDirectory=${INSTALL_DIR}
+Environment=HOME=${APP_HOME}
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=${APP_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/dodaios/dodaios.env
+ExecStart=${LAUNCHER} -m dodaios.ui.web.launcher --headless
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
