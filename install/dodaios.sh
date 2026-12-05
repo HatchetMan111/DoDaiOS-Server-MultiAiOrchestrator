@@ -40,7 +40,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.1"   # 1.0.1: Agent-Installer im Home des Users starten (Codex-Find-Absturz, Live CT 204)
+INSTALLER_VERSION="1.0.2"   # 1.0.2: Update-Modus setzt Ref "main" (leer = Guard-Fehler); 1.0.1: Agent-Installer im Home
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
 PINNED_REF="v6.0.0"          # Release 2026-12-04 – Upstream-Stand beim Installer-Bau
@@ -885,8 +885,9 @@ run_inner_setup() {
         ref="$PINNED_REF"
     fi
     if $UPDATE; then
-        # Leer = "newest published release" laut Upstream-Bootstrap.
-        ref=""
+        # "main" statt leer: `env INSTALL_REF=` setzt eine LEERE Variable, die der
+        # Inner-Guard (`: "${INSTALL_REF:?}"`) als "fehlt" wertet (Live CT 204).
+        ref="main"
         update_mode=1
     fi
     local api_key_var="OPENAI_API_KEY"
