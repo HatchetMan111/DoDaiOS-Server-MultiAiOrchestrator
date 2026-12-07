@@ -35,7 +35,7 @@ bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DoDaiOS-S
 ### Was der Installer macht
 
 1. Erstellt einen **unprivilegierten LXC** (`dodaios`, Debian 13 bevorzugt, sonst 12; 2 vCPU / 4 GB RAM / 512 MB Swap / 16 GB Disk; DHCP; `onboot: 1`; nächste freie CT-ID ab 200, wählbar via `--id`).
-2. Läuft den **offiziellen Dodaios-Installer** als Benutzer `dodaios` mit `--headless --no-launch`, gepinnt auf **v6.0.0** (anderer Stand via `--ref`). Die React-UI ist im Release vorgebaut → **kein Node im Container**.
+2. Läuft den **offiziellen Dodaios-Installer** als Benutzer `dodaios` mit `--headless --no-launch`, gepinnt auf **v6.1.1** (anderer Stand via `--ref`). `--update` folgt dem neuesten Release-Tag (nur Tags bringen die vorgebaute UI mit, `main` nicht). Die React-UI ist im Release vorgebaut → **kein Node im Container**.
 3. Installiert die **Claude Code**- und **Codex**-CLI über deren offizielle Installer als Benutzer `dodaios` (abschaltbar mit `--no-agents`). Weitere Agenten-CLIs zieht Dodaios bei Bedarf selbst nach.
 4. Startet drei Services im Container (alle `Restart=always`, `enabled`):
    - `dodaios.service` – Dodaios headless auf `127.0.0.1:47821`
@@ -73,7 +73,7 @@ Das ist ein **LAN**-Setup. Die Steuerung von Coding-Agenten mit eigenen Keys ist
 | `--port PORT` | `8095` | LAN-Port der Web-UI |
 | `--ui-password PW` | auto | Basic-Auth-Passwort der Web-UI (User `admin`) |
 | `--terminal-port P` / `--terminal-password PW` | `8094` / auto | ttyd-Webterminal (User `dodaios`) |
-| `--ref REF` | `v6.0.0` | Release-Tag/Commit; `--update` geht aufs neueste Release |
+| `--ref REF` | `v6.1.1` | Release-Tag/Commit; `--update` geht aufs neueste Release |
 | `--no-agents` | aus | Claude Code + Codex **nicht** vorinstallieren |
 | `--api-key KEY` / `--api-provider P` | – / `openai` | Provider-Key für den Supervisor (`anthropic`/`openai`/`gemini`/`openrouter`), landet 0600 in `/etc/dodaios/dodaios.env` |
 | `--force` / `--yes` | – | Container neu anlegen (Daten weg) / Rückfragen überspringen |

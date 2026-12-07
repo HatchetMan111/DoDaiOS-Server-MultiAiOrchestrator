@@ -40,10 +40,10 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.3"   # 1.0.3: Agent-CLI-Fehler nicht mehr fatal + 30-min-Timeout (Claude-Download hing im CT)
+INSTALLER_VERSION="1.0.4"   # 1.0.4: Update = neuester Release-Tag (main hat keine dist/), echte Exit-Codes
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
-PINNED_REF="v6.0.0"          # Release 2026-12-04 – Upstream-Stand beim Installer-Bau
+PINNED_REF="v6.1.1"          # Release 2026-12-05 – Upstream-Stand beim Installer-Bau
 # Checkout-Ziel ist der Upstream-Default ~/.dodaios (Inner-Script: INSTALL_DIR)
 TTYD_VERSION="1.7.7"         # statisches Web-Terminal-Binary (wie ClaudeCode-Proxmox)
 CT_ID=""                     # leer = automatisch nächste freie ID ab ID_SCAN_START
@@ -441,7 +441,12 @@ warn_echo(){ echo -e "⚠ $1"; }
 : "${APP_USER:?APP_USER fehlt (env)}"
 : "${APP_UID:?APP_UID fehlt (env)}"
 : "${APP_GID:?APP_GID fehlt (env)}"
-: "${INSTALL_REF:?INSTALL_REF fehlt (env)}"
+# Leer ERLAUBT: der Upstream-Bootstrap löst dann selbst den NEUESTEN Release-Tag
+# auf (resolve_install_ref). Genau den brauchen wir – nur ein Release-Tag bringt
+# die vorgebaute Web-UI mit, main nicht (Live-Fund 2026-12-07: "No prebuilt UI
+# found, and Node.js/npm is not installed"). `env VAR=` setzt eine leere
+# Variable, deshalb hier ohne `:?` prüfen.
+: "${INSTALL_REF-}"
 : "${UPSTREAM_SLUG:?UPSTREAM_SLUG fehlt (env)}"
 : "${PORT:?PORT fehlt (env)}"
 : "${APP_PORT:?APP_PORT fehlt (env)}"
@@ -532,11 +537,10 @@ fi
 echo ">>> Offiziellen Dodaios-Installer laden (Ref: ${INSTALL_REF:-neuestes Release}) ..."
 # curl|bash NICHT in einer Pipeline: Download-Fehler würden still verschluckt
 # und ein halbes Script ausgeführt (curl-Sicherheitstellung).
-if [ "${UPDATE_MODE}" = "1" ]; then
-    INSTALL_URL="https://raw.githubusercontent.com/${UPSTREAM_SLUG}/main/install/install.sh"
-else
-    INSTALL_URL="https://raw.githubusercontent.com/${UPSTREAM_SLUG}/${INSTALL_REF}/install/install.sh"
-fi
+# Bootstrap (install.sh) immer von main: klein, nicht release-versioniert, und
+# genau er löst bei leerem Ref den neuesten Release-Tag auf. Nur der Checkout
+# (Payload) ist release-gepinnt – der trägt die vorgebaute UI.
+INSTALL_URL="https://raw.githubusercontent.com/${UPSTREAM_SLUG}/main/install/install.sh"
 curl -fsSL --retry 3 --max-time 120 "$INSTALL_URL" -o /tmp/dodaios-install.sh
 install -o "${APP_USER}" -g "${APP_USER}" -m 0600 /tmp/dodaios-install.sh "${APP_HOME}/install.sh"
 rm -f /tmp/dodaios-install.sh
@@ -549,13 +553,16 @@ echo "    (dauert 2–5 Minuten: pip-Abhängigkeiten hash-gepinnt + Wake-Word-Mo
 # Das Script wird als APP_USER mit eigenem HOME gestartet – alles unter
 # ${INSTALL_DIR} gehört danach dem App-User (Update-Läufe ohne "dubious ownership").
 # timeout: ein hängender pip/git-Prozess darf den Installer nie blockieren.
-if ! timeout 1500 runuser -u "${APP_USER}" -- env HOME="${APP_HOME}" \
+# rc VOR dem if abfangen: `if ! cmd; then rc=$?` sieht immer die Negation (0),
+# die echte Fehlermeldung nannte deshalb "Exit 0" (Live 2026-12-07).
+upd_rc=0
+timeout 1500 runuser -u "${APP_USER}" -- env HOME="${APP_HOME}" \
         PATH="${APP_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin" \
         JARVIS_INSTALL_DIR="${INSTALL_DIR}" JARVIS_INSTALL_REF="${INSTALL_REF}" \
         JARVIS_INSTALL_PREREQS=auto JARVIS_INSTALL_YES=1 NO_COLOR=1 TERM=dumb \
-        bash "${APP_HOME}/install.sh" --headless --no-launch </dev/null; then
-    rc=$?
-    die "Dodaios-Installer fehlgeschlagen (Exit ${rc}).\n  Log oben prüfen; manuell im CT: pct enter <CT-ID> && runuser -u ${APP_USER} -- bash ${APP_HOME}/install.sh --headless --no-launch"
+        bash "${APP_HOME}/install.sh" --headless --no-launch </dev/null || upd_rc=$?
+if [ "$upd_rc" -ne 0 ]; then
+    die "Dodaios-Installer fehlgeschlagen (Exit ${upd_rc}).\n  Log oben prüfen; manuell im CT: pct enter <CT-ID> && runuser -u ${APP_USER} -- bash ${APP_HOME}/install.sh --headless --no-launch"
 fi
 LAUNCHER="${INSTALL_DIR}/.venv/bin/python"
 if [ ! -x "${LAUNCHER}" ]; then
@@ -898,9 +905,10 @@ run_inner_setup() {
         ref="$PINNED_REF"
     fi
     if $UPDATE; then
-        # "main" statt leer: `env INSTALL_REF=` setzt eine LEERE Variable, die der
-        # Inner-Guard (`: "${INSTALL_REF:?}"`) als "fehlt" wertet (Live CT 204).
-        ref="main"
+        # LEER übergeben (= neuestes Release): Upstreams resolve_install_ref holt
+        # sich den neuesten Tag selbst, und nur ein Tag trägt die vorgebaute UI.
+        # Ein `ref=main` würde einen Checkout ohne dist/ erzeugen (Live 2026-12-07).
+        ref=""
         update_mode=1
     fi
     local api_key_var="OPENAI_API_KEY"
