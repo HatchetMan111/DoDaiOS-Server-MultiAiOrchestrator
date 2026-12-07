@@ -40,7 +40,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.2"   # 1.0.2: Update-Modus setzt Ref "main" (leer = Guard-Fehler); 1.0.1: Agent-Installer im Home
+INSTALLER_VERSION="1.0.3"   # 1.0.3: Agent-CLI-Fehler nicht mehr fatal + 30-min-Timeout (Claude-Download hing im CT)
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
 PINNED_REF="v6.0.0"          # Release 2026-12-04 – Upstream-Stand beim Installer-Bau
@@ -597,6 +597,7 @@ elif [ ! -f "${ENV_FILE}" ]; then
     echo "    Kein Key übergeben – Key später in der Web-UI (Setup-Assistent) oder in ${ENV_FILE} setzen."
 fi
 
+AGENT_FAILED=0
 if [ "${WITH_AGENTS}" = "true" ]; then
     echo ">>> Claude Code CLI (offizieller Native-Installer, als ${APP_USER}) ..."
     CLAUDE_BIN="${APP_HOME}/.local/bin/claude"
@@ -605,24 +606,31 @@ if [ "${WITH_AGENTS}" = "true" ]; then
     # mit "Failed to restore initial working directory" ab (Live-Fund CT 204).
     # Deshalb per `sh -c 'cd "$HOME" && …'` im Home des Benutzers, mit vollem PATH
     # (~/.local/bin, sonst meldet der Installer eine fehlende Shell-Integration).
+    # GROSSZÜGIGES Timeout statt 600 s: der Installer lädt das ~100-MB-Binary von
+    # downloads.claude.ai OHNE eigenes Timeout; im CT lief der Download in die
+    # Grenze und wurde als Exit 124 abgeschossen (Live-Fund 2026-12-07).
+    # Fehlschlag ist NICHT fatal: der Dodaios-Server laeuft auch ohne Agent-CLI,
+    # nachinstallieren im Webterminal (Summary nennt den Befehl).
     AGENT_ENV="HOME=${APP_HOME} PATH=${APP_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
     if [ ! -x "${CLAUDE_BIN}" ]; then
         curl -fsSL --retry 3 --max-time 120 https://claude.ai/install.sh -o /tmp/claude-install.sh
         chmod 0644 /tmp/claude-install.sh
         rc=0
-        timeout 600 runuser -u "${APP_USER}" -- env ${AGENT_ENV} \
+        timeout 1800 runuser -u "${APP_USER}" -- env ${AGENT_ENV} \
             sh -c 'cd "$HOME" && bash /tmp/claude-install.sh' || rc=$?
-        if [ "$rc" -ne 0 ]; then
-            die "Claude-Installer fehlgeschlagen (Exit ${rc}) – Ausgabe oben prüfen."
-        fi
         rm -f /tmp/claude-install.sh
-        if [ ! -x "${CLAUDE_BIN}" ]; then
-            die "claude-Binary nach Installer-Lauf nicht gefunden: ${CLAUDE_BIN}\n  Manuell im CT: pct enter <CT-ID>, dann 'curl -fsSL https://claude.ai/install.sh | bash'"
+        if [ "$rc" -ne 0 ] || [ ! -x "${CLAUDE_BIN}" ]; then
+            AGENT_FAILED=1
+            warn_echo "Claude Code NICHT installiert (Exit ${rc}, Binary: ${CLAUDE_BIN})."
+            warn_echo "  Nachholen im Webterminal: curl -fsSL https://claude.ai/install.sh | bash"
+            warn_echo "  (Download ist ~100 MB von downloads.claude.ai – im CT oft langsam.)"
         fi
     fi
-    ln -sfn "${CLAUDE_BIN}" /usr/local/bin/claude
-    CLAUDE_VER=$(timeout 60 /usr/local/bin/claude --version 2>/dev/null | head -n1 || true)
-    ok_echo "Claude Code: ${CLAUDE_VER:-Versionsabfrage fehlgeschlagen}"
+    if [ -x "${CLAUDE_BIN}" ]; then
+        ln -sfn "${CLAUDE_BIN}" /usr/local/bin/claude
+        CLAUDE_VER=$(timeout 60 /usr/local/bin/claude --version 2>/dev/null | head -n1 || true)
+        ok_echo "Claude Code: ${CLAUDE_VER:-Versionsabfrage fehlgeschlagen}"
+    fi
 
     echo ">>> Codex CLI (offizieller Standalone-Installer, als ${APP_USER}) ..."
     # 'codex-x86_64-unknown-linux-musl.tar.gz' ist KEIN vollwertiges Paket – die
@@ -634,22 +642,27 @@ if [ "${WITH_AGENTS}" = "true" ]; then
         curl -fsSL --retry 3 --max-time 120 https://chatgpt.com/codex/install.sh -o /tmp/codex-install.sh
         chmod 0644 /tmp/codex-install.sh
         rc=0
-        timeout 600 runuser -u "${APP_USER}" -- env ${AGENT_ENV} CODEX_NON_INTERACTIVE=true \
+        timeout 1800 runuser -u "${APP_USER}" -- env ${AGENT_ENV} CODEX_NON_INTERACTIVE=true \
             sh -c 'cd "$HOME" && sh /tmp/codex-install.sh' || rc=$?
-        if [ "$rc" -ne 0 ]; then
-            die "Codex-Installer fehlgeschlagen (Exit ${rc}) – Ausgabe oben prüfen."
-        fi
         rm -f /tmp/codex-install.sh
-        if [ ! -x "${CODEX_BIN}" ]; then
-            die "codex-Binary nach Installer-Lauf nicht gefunden: ${CODEX_BIN}"
+        if [ "$rc" -ne 0 ] || [ ! -x "${CODEX_BIN}" ]; then
+            AGENT_FAILED=1
+            warn_echo "Codex NICHT installiert (Exit ${rc}, Binary: ${CODEX_BIN})."
+            warn_echo "  Nachholen im Webterminal: curl -fsSL https://chatgpt.com/codex/install.sh | sh"
         fi
     fi
-    ln -sfn "${CODEX_BIN}" /usr/local/bin/codex
-    CODEX_VER=$(timeout 60 /usr/local/bin/codex --version 2>/dev/null | head -n1 || true)
-    if grep -q "^codex-cli " <<< "$CODEX_VER"; then
-        ok_echo "Codex ${CODEX_VER} einsatzbereit"
-    else
-        die "codex --version liefert keine Versionszeile (Ausgabe: ${CODEX_VER:-<leer>})."
+    if [ -x "${CODEX_BIN}" ]; then
+        ln -sfn "${CODEX_BIN}" /usr/local/bin/codex
+        CODEX_VER=$(timeout 60 /usr/local/bin/codex --version 2>/dev/null | head -n1 || true)
+        if grep -q "^codex-cli " <<< "$CODEX_VER"; then
+            ok_echo "Codex ${CODEX_VER} einsatzbereit"
+        else
+            AGENT_FAILED=1
+            warn_echo "codex --version liefert keine Versionszeile (Ausgabe: ${CODEX_VER:-<leer>})."
+        fi
+    fi
+    if [ "$AGENT_FAILED" = "1" ]; then
+        warn_echo "Agent-CLIs unvollständig – Dodaios selbst ist davon NICHT betroffen."
     fi
 else
     echo "    --no-agents: Claude Code/Codex werden NICHT installiert."
