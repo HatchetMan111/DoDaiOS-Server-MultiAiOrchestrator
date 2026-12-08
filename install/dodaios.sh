@@ -40,7 +40,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.7"   # 1.0.7: Control-Key autoritativ via Dodaios (Keyring/Datei/env), kein false-positive Fehler
+INSTALLER_VERSION="1.0.8"   # 1.0.8: --login-check (Upstream-Auth-Verdikt via freshest_claude_oauth)
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
 PINNED_REF="v6.1.1"          # Release 2026-12-05 – Upstream-Stand beim Installer-Bau
@@ -79,6 +79,7 @@ UNINSTALL=false
 UPDATE=false
 STATUS_CHECK=false
 SHOW_CONTROL_KEY=false
+LOGIN_CHECK=false
 ASSUME_YES=false
 TMP_DIR=""
 LOG_FILE="/tmp/${APP_NAME}-installer-$(date +%Y%m%d-%H%M%S).log"
@@ -336,6 +337,7 @@ parse_args() {
             --uninstall)      UNINSTALL=true; i=$((i+1)) ;;
             --status)         STATUS_CHECK=true; i=$((i+1)) ;;
             --show-control-key) SHOW_CONTROL_KEY=true; i=$((i+1)) ;;
+            --login-check)    LOGIN_CHECK=true; i=$((i+1)) ;;
             --debug)          set -x; i=$((i+1)) ;;
             --help|-h)        print_help; exit 0 ;;
             *) die "Unbekannte Option: ${args[$i]}  (–help zeigt alle Optionen)" ;;
@@ -410,6 +412,7 @@ Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --i
   --uninstall         Container stoppen und löschen
   --status            Status anzeigen
   --show-control-key  Control-Key (Bearer für /api/control/*) ausgeben
+  --login-check       Diagnose: warum zeigt die UI "please sign in"?
   --debug             Vollständiges bash -x-Trace
 
   Modus:  Install (Default) / --update / --uninstall / --status / --debug
@@ -1538,6 +1541,101 @@ do_show_control_key() {
     return 0
 }
 
+
+# ── Login-Diagnose (warum "please sign in"?) ────────────────────────────────
+# Fragt Dodaios selbst nach seinem Auth-Verdikt (freshest_claude_oauth) und zeigt
+# die Credential-Datei. Upstream akzeptiert NUR echte OAuth-Bearer (sk-ant-oat…),
+# einen API-Key zaehlt NICHT als Login (claude_credentials._parse_oauth_data).
+do_login_check() {
+    local ct_id
+    ct_id=$(resolve_ct_id || true)
+    if [[ -z "$ct_id" ]]; then
+        die "Kein Container mit Hostname '$CT_HOSTNAME' gefunden.\n  Installation:  ${ONE_LINER}"
+    fi
+    CT_ID="$ct_id"
+    ensure_ct_running "$ct_id" >/dev/null 2>&1 || true
+    header "🔎 Login-Diagnose in Container $ct_id"
+    pct exec "$ct_id" -- env PY_BIN="/home/${APP_USER}/.dodaios/.venv/bin/python" bash -c "$(cat <<'DIAGEOF'
+H="$HOME"
+echo "== HOME: $H"
+echo "== Wer bin ich: $(id -un) ($(id -u))"
+
+echo
+echo "== 1) Claude-Binary"
+for b in "$H/.local/bin/claude" /usr/local/bin/claude; do
+    if [ -x "$b" ]; then
+        printf '   %s -> %s\n' "$b" "$("$b" --version 2>/dev/null | head -n1)"
+    else
+        printf '   FEHLT: %s\n' "$b"
+    fi
+done
+
+echo
+echo "== 2) Verzeichnisse, die Dodaios prueft (claude_config_dirs)"
+P="${PY_BIN}"
+if [ -x "${PY_BIN}" ]; then
+    "${PY_BIN}" - <<'PY' 2>/dev/null || echo "   (python-Aufruf fehlgeschlagen)"
+from dodaios.claude_credentials import claude_config_dirs, freshest_claude_oauth
+for d in claude_config_dirs():
+    f = d / ".credentials.json"
+    print(f"   {d}   Datei: {'JA' if f.is_file() else 'nein'}")
+print()
+s = freshest_claude_oauth()
+print(f"   VERDIKT: status={s.status!r} dir={s.config_dir} sub={s.subscription_type}")
+if s.status == "absent":
+    print("   -> Dodaios findet KEINEN Login. Genau das zeigt die UI als 'please sign in'.")
+elif s.status == "expired":
+    print("   -> Login vorhanden, aber abgelaufen" + (" (Refresh-Token da: CLI erneuert beim naechsten Lauf)" if s.refresh_token_present else " OHNE Refresh-Token"))
+else:
+    print("   -> Login GUELTIG. Wenn die UI trotzdem meckert, ist es der Dienst-Zustand (Neustart).")
+PY
+else
+    echo "   venv fehlt: ${PY_BIN}"
+fi
+
+echo
+echo "== 3) Inhalt der Credential-Datei (Token maskiert)"
+for f in "$H/.claude/.credentials.json" "$H/.claude.json"; do
+    if [ -f "$f" ]; then
+        ls -l "$f"
+        "${PY_BIN}" - "$f" <<'PY' 2>/dev/null
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+o=d.get("claudeAiOauth") if isinstance(d,dict) else None
+if not isinstance(o,dict):
+    print("   kein claudeAiOauth-Block -> Dodaios zaehlt das NICHT als Login")
+    print("   vorhandene Top-Keys:", list(d)[:8] if isinstance(d,dict) else type(d).__name__)
+else:
+    t=o.get("accessToken") or ""
+    print("   accessToken:", (t[:12]+"…"+t[-4:]) if len(t)>16 else ("<leer>" if not t else t))
+    print("   Praefix sk-ant-oat:", t.startswith("sk-ant-oat"), "<- muss True sein")
+    print("   subscriptionType:", o.get("subscriptionType"))
+    exp=o.get("expiresAt")
+    if isinstance(exp,(int,float)) and exp>0:
+        import datetime
+        secs=exp/1000 if exp>1e12 else exp
+        print("   expiresAt:", datetime.datetime.fromtimestamp(secs).isoformat(), "(jetzt:", datetime.datetime.now().isoformat()+")")
+    print("   refreshToken vorhanden:", bool(o.get("refreshToken")))
+PY
+    else
+        echo "   fehlt: $f"
+    fi
+done
+
+echo
+echo "== 4) Sieht der DIENST denselben Home?"
+systemctl show dodaios -p Environment --no-pager 2>/dev/null | tr ' ' '\n' | grep -E '^(HOME|PATH)=' || echo "   (keine Environment-Zeile lesbar)"
+
+echo
+echo "== 5) Letzte Dienst-Logzeilen zu Auth/Login"
+journalctl -u dodaios --no-pager -n 300 2>/dev/null | grep -iE "claude|oauth|login|sign|auth" | tail -n 12 || echo "   (keine Treffer)"
+echo
+echo "== Fertig. Sag mir, welche Zeilen bei 2) VERDIKT und 3) stehen."
+DIAGEOF
+)"
+    return 0
+}
+
 # ── Main ───────────────────────────────────────────────────────────────────
 parse_args "$@"
 
@@ -1547,6 +1645,8 @@ if $UNINSTALL; then
     do_uninstall
 elif $UPDATE; then
     do_update
+elif $LOGIN_CHECK; then
+    do_login_check || true
 elif $SHOW_CONTROL_KEY; then
     do_show_control_key || true
 elif $STATUS_CHECK; then

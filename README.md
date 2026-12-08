@@ -74,6 +74,19 @@ pct exec <CT-ID> -- python3 -c 'import json;print(json.load(open("/home/dodaios/
 
 Der Installer fragt für den Key **Dodaios selbst** (`control_key.ensure_control_key()`) — das kennt Keyring, Datei und env in der richtigen Reihenfolge. Fallback-Ablagen, falls das venv fehlt: `<checkout>/data/.control_api_key` (0600, reiner Wert) oder `<checkout>/data/credentials.json` (JSON, Schlüssel `dodaios\0jarvis_control_api_key`). Der Key entsteht erst beim ersten Serverstart. Ändern: Wert in `JARVIS_CONTROL_API_KEY` (`/etc/dodaios/dodaios.env`) setzen und `systemctl restart dodaios`. In der UI steht er nur maskiert (`jctl_…abcd`).
 
+
+### „please sign in" bleibt trotz Login
+
+Dodaios zählt **nur einen echten OAuth-Token** (`sk-ant-oat…`) als Login — ein API-Key im Bearer-Feld gilt nicht (`claude_credentials._parse_oauth_data`). Es prüft `~/.claude/.credentials.json` (bzw. `$CLAUDE_CONFIG_DIR`), und der **Dienst** muss dasselbe `HOME` sehen wie dein Login (meine Unit setzt `HOME=/home/dodaios`).
+
+Diagnose direkt auf dem Host:
+
+```bash
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DoDaiOS-Server-MultiAiOrchestrator/main/install/dodaios.sh)" --login-check
+```
+
+Sie zeigt: Claude-Binary vorhanden, geprüfte Config-Verzeichnisse, das Auth-Verdikt (`valid` / `expired` / `absent`), den maskierten Token samt `sk-ant-oat`-Präfix und die Auth-Zeilen aus dem Dienst-Log.
+
 ## Optionen
 
 | Option | Default | Bedeutung |
@@ -92,7 +105,7 @@ Der Installer fragt für den Key **Dodaios selbst** (`control_key.ensure_control
 | `--no-agents` | aus | Claude Code + Codex **nicht** vorinstallieren |
 | `--api-key KEY` / `--api-provider P` | – / `openai` | Provider-Key für den Supervisor (`anthropic`/`openai`/`gemini`/`openrouter`), landet 0600 in `/etc/dodaios/dodaios.env` |
 | `--force` / `--yes` | – | Container neu anlegen (Daten weg) / Rückfragen überspringen |
-| `--update` / `--uninstall` / `--status` / `--show-control-key` / `--debug` | – | Verwaltung |
+| `--update` / `--uninstall` / `--status` / `--show-control-key` / `--login-check` / `--debug` | – | Verwaltung |
 
 ## Betrieb
 
