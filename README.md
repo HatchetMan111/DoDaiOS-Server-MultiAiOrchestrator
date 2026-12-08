@@ -59,6 +59,21 @@ Dodaios lauscht upstream **loopback-only** und ist dort **ohne Browser-Login** e
 
 Das ist ein **LAN**-Setup. Die Steuerung von Coding-Agenten mit eigenen Keys ist mächtig: Ports **nicht** per Router-Portforwarding ins Internet stellen; für Fernzugriff VPN oder SSH-Tunnel (`ssh -L 8095:CT-IP:8095 root@pve`) nutzen.
 
+
+## Control-Key
+
+Dodaios erzeugt beim ersten Serverstart einen **Bearer-Key** (`jctl_…`, 256 Bit), der die **Control-API** (`/api/control/*`) schützt — also das, womit Skripte und externe Tools Dodaios fernsteuern. Die Browser-UI braucht ihn **nicht**: im LAN hängt die Basic-Auth davor, auf Loopback ist die UI offen.
+
+```bash
+# jederzeit abrufen
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DoDaiOS-Server-MultiAiOrchestrator/main/install/dodaios.sh)" --show-control-key
+
+# oder direkt (headless-Ablage, 0600)
+pct exec <CT-ID> -- python3 -c 'import json;print(json.load(open("/home/dodaios/.dodaios/data/credentials.json"))["jarvis_control_api_key"])'
+```
+
+Ablage ist der 0600-Credential-Store `<checkout>/data/credentials.json` (JSON-Schlüssel `jarvis_control_api_key`) — **nicht** `~/.dodaios-data/data/.control_api_key`. Der Key entsteht erst beim ersten Serverstart; vorher existiert die Datei nicht. Ändern: Wert in `JARVIS_CONTROL_API_KEY` (`/etc/dodaios/dodaios.env`) setzen und `systemctl restart dodaios`. In der UI steht er nur maskiert (`jctl_…abcd`).
+
 ## Optionen
 
 | Option | Default | Bedeutung |
@@ -77,7 +92,7 @@ Das ist ein **LAN**-Setup. Die Steuerung von Coding-Agenten mit eigenen Keys ist
 | `--no-agents` | aus | Claude Code + Codex **nicht** vorinstallieren |
 | `--api-key KEY` / `--api-provider P` | – / `openai` | Provider-Key für den Supervisor (`anthropic`/`openai`/`gemini`/`openrouter`), landet 0600 in `/etc/dodaios/dodaios.env` |
 | `--force` / `--yes` | – | Container neu anlegen (Daten weg) / Rückfragen überspringen |
-| `--update` / `--uninstall` / `--status` / `--debug` | – | Verwaltung |
+| `--update` / `--uninstall` / `--status` / `--show-control-key` / `--debug` | – | Verwaltung |
 
 ## Betrieb
 

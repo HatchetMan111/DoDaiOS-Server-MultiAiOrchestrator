@@ -40,7 +40,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.5"   # 1.0.5: Agent-CLIs als Hintergrund-Job (blockieren die UI nie), Keys in der UI
+INSTALLER_VERSION="1.0.6"   # 1.0.6: Control-Key in Summary + --show-control-key (echter Ablageort credentials.json)
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
 PINNED_REF="v6.1.1"          # Release 2026-12-05 – Upstream-Stand beim Installer-Bau
@@ -78,6 +78,7 @@ FORCE_RECREATE=false
 UNINSTALL=false
 UPDATE=false
 STATUS_CHECK=false
+SHOW_CONTROL_KEY=false
 ASSUME_YES=false
 TMP_DIR=""
 LOG_FILE="/tmp/${APP_NAME}-installer-$(date +%Y%m%d-%H%M%S).log"
@@ -334,6 +335,7 @@ parse_args() {
             --update)         UPDATE=true; i=$((i+1)) ;;
             --uninstall)      UNINSTALL=true; i=$((i+1)) ;;
             --status)         STATUS_CHECK=true; i=$((i+1)) ;;
+            --show-control-key) SHOW_CONTROL_KEY=true; i=$((i+1)) ;;
             --debug)          set -x; i=$((i+1)) ;;
             --help|-h)        print_help; exit 0 ;;
             *) die "Unbekannte Option: ${args[$i]}  (–help zeigt alle Optionen)" ;;
@@ -407,6 +409,7 @@ Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --i
   --update            Dodaios im bestehenden Container auf das neueste Release ziehen
   --uninstall         Container stoppen und löschen
   --status            Status anzeigen
+  --show-control-key  Control-Key (Bearer für /api/control/*) ausgeben
   --debug             Vollständiges bash -x-Trace
 
   Modus:  Install (Default) / --update / --uninstall / --status / --debug
@@ -988,6 +991,32 @@ read_ct_pw() {
     echo "$t"
 }
 
+# Zeigt den Control-Key an. Ablage (Upstream, headless): KEIN .control_api_key,
+# sondern der 0600-Credential-Store <checkout>/data/credentials.json – dort als
+# JSON unter dem Keyring-Slot "jarvis_control_api_key". Reihenfolge im Code:
+# keyring -> Datei -> env (JARVIS_CONTROL_API_KEY). Auf einem headless CT gibt es
+# keinen Keyring, also greift die Datei; der Wert entsteht beim ERSTEN Serverstart
+# (launcher.py: ensure_control_key()), nicht beim Installieren.
+print_control_key() {
+    local ct_id="$1" out=""
+    out=$(pct exec "$ct_id" -- sh -c '
+        f=/home/'"${APP_USER}"'/.dodaios/data/credentials.json
+        [ -f "$f" ] || f=/home/'"${APP_USER}"'/.dodaios-data/data/credentials.json
+        if [ -f "$f" ]; then
+            python3 - "$f" <<EOF
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+v=d.get("jarvis_control_api_key")
+if isinstance(v,dict): v=v.get("jarvis_control_api_key") or v.get("password")
+print(v or "")
+EOF
+        else
+            cat /home/'"${APP_USER}"'/.dodaios/data/.control_api_key 2>/dev/null
+        fi
+    ' 2>/dev/null | tail -n1 || true)
+    echo "$out"
+}
+
 get_installed_version() {
     local v=""
     v=$(pct exec "$1" -- cat /opt/dodaios/VERSION 2>/dev/null | tail -n 1 || true)
@@ -1132,12 +1161,13 @@ verify_installation() {
 print_summary() {
     header "🤖  Dodaios ist bereit!"
 
-    local ct_ip installed_version=""
+    local ct_ip installed_version="" control_key=""
     ct_ip=$(get_ct_ip "$CT_ID")
     if [[ -z "$ct_ip" ]]; then
         ct_ip="<IP-ADRESSE>"
     fi
     installed_version=$(get_installed_version "$CT_ID")
+    control_key=$(print_control_key "$CT_ID")
     if [[ -z "$UI_PASSWORD" ]]; then
         UI_PASSWORD=$(read_ct_pw "$CT_ID" ui)
     fi
@@ -1154,9 +1184,21 @@ print_summary() {
         echo -e "  ${GREEN}  📦 Version:    Dodaios ${installed_version}${NC}"
     fi
     echo -e "  ${GREEN}  🔧 Installer:  v${INSTALLER_VERSION}${NC}"
+    if [[ -n "$control_key" ]]; then
+        echo -e "  ${GREEN}  🔑 Control-Key: ${control_key}${NC}"
+    else
+        echo -e "  ${YELLOW}  🔑 Control-Key: noch nicht erzeugt${NC}"
+    fi
     echo -e "  ${GREEN}${BOLD}════════════════════════════════════════════════════════════${NC}"
     echo ""
-    echo -e "  ${CYAN}Erste Schritte:${NC}"
+    if [[ -z "$control_key" ]]; then
+        echo -e "  ${CYAN}Control-Key (für Skripte/Control-API, nicht für die UI):${NC}"
+        echo "  Er entsteht beim ersten Serverstart und liegt headless im 0600-Store"
+        echo "  des App-Users: <checkout>/data/credentials.json (Schlüssel"
+        echo "  jarvis_control_api_key). Auslesen sobald der Dienst läuft:"
+        echo "    pct exec ${CT_ID} -- python3 -c 'import json;print(json.load(open(\"/home/${APP_USER}/.dodaios/data/credentials.json\"))[\"jarvis_control_api_key\"])'"
+        echo ""
+    fi
     echo "  1. Web-UI öffnen (Login oben) – der einmalige Setup-Assistent fragt"
     echo "     Sprache und mindestens EINEN Provider-Key (OpenAI/Anthropic/Gemini/"
     echo "     OpenRouter; alternativ Ollama). Die Keys traegt der Assistent bzw."
@@ -1460,6 +1502,26 @@ do_status() {
     fi
 }
 
+# ── Control-Key anzeigen ──────────────────────────────────────────────────
+do_show_control_key() {
+    local ct_id key=""
+    ct_id=$(resolve_ct_id || true)
+    if [[ -z "$ct_id" ]]; then
+        die "Kein Container mit Hostname '$CT_HOSTNAME' gefunden.\n  Installation:  ${ONE_LINER}"
+    fi
+    CT_ID="$ct_id"
+    ensure_ct_running "$ct_id" >/dev/null 2>&1 || true
+    key=$(print_control_key "$ct_id")
+    if [[ -n "$key" ]]; then
+        echo "$key"
+        return 0
+    fi
+    warn "Control-Key noch nicht erzeugt (Dienst lief noch nie?)."
+    info "Ablage: /home/${APP_USER}/.dodaios/data/credentials.json (Schlüssel jarvis_control_api_key, 0600)."
+    info "Dienst starten und erneut abfragen: pct exec ${ct_id} -- systemctl restart dodaios"
+    return 1
+}
+
 # ── Main ───────────────────────────────────────────────────────────────────
 parse_args "$@"
 
@@ -1469,6 +1531,8 @@ if $UNINSTALL; then
     do_uninstall
 elif $UPDATE; then
     do_update
+elif $SHOW_CONTROL_KEY; then
+    do_show_control_key
 elif $STATUS_CHECK; then
     do_status
 else
