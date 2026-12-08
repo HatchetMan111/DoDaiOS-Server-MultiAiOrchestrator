@@ -40,7 +40,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.4"   # 1.0.4: Update = neuester Release-Tag (main hat keine dist/), echte Exit-Codes
+INSTALLER_VERSION="1.0.5"   # 1.0.5: Agent-CLIs als Hintergrund-Job (blockieren die UI nie), Keys in der UI
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
 PINNED_REF="v6.1.1"          # Release 2026-12-05 – Upstream-Stand beim Installer-Bau
@@ -604,73 +604,72 @@ elif [ ! -f "${ENV_FILE}" ]; then
     echo "    Kein Key übergeben – Key später in der Web-UI (Setup-Assistent) oder in ${ENV_FILE} setzen."
 fi
 
-AGENT_FAILED=0
 if [ "${WITH_AGENTS}" = "true" ]; then
-    echo ">>> Claude Code CLI (offizieller Native-Installer, als ${APP_USER}) ..."
-    CLAUDE_BIN="${APP_HOME}/.local/bin/claude"
-    # Agent-Installers NIE im pct-exec-Arbeitsverzeichnis starten: das ist /root,
-    # den der App-User nicht betreten darf – `find` im Codex-Installer bricht dann
-    # mit "Failed to restore initial working directory" ab (Live-Fund CT 204).
-    # Deshalb per `sh -c 'cd "$HOME" && …'` im Home des Benutzers, mit vollem PATH
-    # (~/.local/bin, sonst meldet der Installer eine fehlende Shell-Integration).
-    # GROSSZÜGIGES Timeout statt 600 s: der Installer lädt das ~100-MB-Binary von
-    # downloads.claude.ai OHNE eigenes Timeout; im CT lief der Download in die
-    # Grenze und wurde als Exit 124 abgeschossen (Live-Fund 2026-12-07).
-    # Fehlschlag ist NICHT fatal: der Dodaios-Server laeuft auch ohne Agent-CLI,
-    # nachinstallieren im Webterminal (Summary nennt den Befehl).
-    AGENT_ENV="HOME=${APP_HOME} PATH=${APP_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
-    if [ ! -x "${CLAUDE_BIN}" ]; then
-        curl -fsSL --retry 3 --max-time 120 https://claude.ai/install.sh -o /tmp/claude-install.sh
-        chmod 0644 /tmp/claude-install.sh
-        rc=0
-        timeout 1800 runuser -u "${APP_USER}" -- env ${AGENT_ENV} \
-            sh -c 'cd "$HOME" && bash /tmp/claude-install.sh' || rc=$?
-        rm -f /tmp/claude-install.sh
-        if [ "$rc" -ne 0 ] || [ ! -x "${CLAUDE_BIN}" ]; then
-            AGENT_FAILED=1
-            warn_echo "Claude Code NICHT installiert (Exit ${rc}, Binary: ${CLAUDE_BIN})."
-            warn_echo "  Nachholen im Webterminal: curl -fsSL https://claude.ai/install.sh | bash"
-            warn_echo "  (Download ist ~100 MB von downloads.claude.ai – im CT oft langsam.)"
-        fi
-    fi
-    if [ -x "${CLAUDE_BIN}" ]; then
-        ln -sfn "${CLAUDE_BIN}" /usr/local/bin/claude
-        CLAUDE_VER=$(timeout 60 /usr/local/bin/claude --version 2>/dev/null | head -n1 || true)
-        ok_echo "Claude Code: ${CLAUDE_VER:-Versionsabfrage fehlgeschlagen}"
-    fi
+    # Agent-CLIs laufen als EIGENER Hintergrund-Job, NICHT im Installationspfad:
+    # der Claude-Installer laedt ~100 MB von downloads.claude.ai ohne eigenes
+    # Timeout und blockierte den Installer zweimal minutenlang (Live 2026-12-07).
+    # Der Server + die Web-UI sind ohne Agenten voll funktionsfaehig; wer die
+    # CLIs braucht, sieht den Fortschritt in /var/log/dodaios-agents.log.
+    echo ">>> Agent-CLI-Installation als Hintergrund-Job vorbereiten (Claude Code + Codex) ..."
+    cat > /usr/local/sbin/dodaios-install-agents <<'AGENTEOF'
+#!/usr/bin/env bash
+# Installiert die Agent-CLIs als Benutzer dodaios. Laeuft als systemd-Job
+# (dodaios-agents.service), damit ein langsamer Download NIE den Installer
+# blockiert. Idempotent: vorhandene Binaries werden nicht angefasst.
+set -uo pipefail
+APP_USER="__APP_USER__"
+APP_HOME="__APP_HOME__"
+AGENT_ENV="HOME=${APP_HOME} PATH=${APP_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+rc_all=0
 
-    echo ">>> Codex CLI (offizieller Standalone-Installer, als ${APP_USER}) ..."
-    # 'codex-x86_64-unknown-linux-musl.tar.gz' ist KEIN vollwertiges Paket – die
-    # TUI braucht das codex-package-Layout, das nur der Standalone-Installer
-    # aufbaut (bekannte Grube aus CodexAI-Server). CODEX_NON_INTERACTIVE=true
-    # unterbindet die Rückfrage; der Installer verifiziert seine Downloads selbst.
-    CODEX_BIN="${APP_HOME}/.local/bin/codex"
-    if [ ! -x "${CODEX_BIN}" ]; then
-        curl -fsSL --retry 3 --max-time 120 https://chatgpt.com/codex/install.sh -o /tmp/codex-install.sh
-        chmod 0644 /tmp/codex-install.sh
-        rc=0
-        timeout 1800 runuser -u "${APP_USER}" -- env ${AGENT_ENV} CODEX_NON_INTERACTIVE=true \
-            sh -c 'cd "$HOME" && sh /tmp/codex-install.sh' || rc=$?
-        rm -f /tmp/codex-install.sh
-        if [ "$rc" -ne 0 ] || [ ! -x "${CODEX_BIN}" ]; then
-            AGENT_FAILED=1
-            warn_echo "Codex NICHT installiert (Exit ${rc}, Binary: ${CODEX_BIN})."
-            warn_echo "  Nachholen im Webterminal: curl -fsSL https://chatgpt.com/codex/install.sh | sh"
-        fi
+install_one() {   # $1 = Name, $2 = URL, $3 = Binary-Pfad, $4 = Interpreter, $5 = Extra-Env
+    local name="$1" url="$2" bin="$3" interp="$4" extra="${5:-}"
+    if [ -x "$bin" ]; then
+        echo "== $name: bereits vorhanden ($bin)"
+        return 0
     fi
-    if [ -x "${CODEX_BIN}" ]; then
-        ln -sfn "${CODEX_BIN}" /usr/local/bin/codex
-        CODEX_VER=$(timeout 60 /usr/local/bin/codex --version 2>/dev/null | head -n1 || true)
-        if grep -q "^codex-cli " <<< "$CODEX_VER"; then
-            ok_echo "Codex ${CODEX_VER} einsatzbereit"
-        else
-            AGENT_FAILED=1
-            warn_echo "codex --version liefert keine Versionszeile (Ausgabe: ${CODEX_VER:-<leer>})."
-        fi
+    echo "== $name: Installer laden ($url)"
+    if ! curl -fsSL --retry 3 --max-time 180 "$url" -o "/tmp/${name}-install.sh"; then
+        echo "!! $name: Installer-Download fehlgeschlagen"
+        return 1
     fi
-    if [ "$AGENT_FAILED" = "1" ]; then
-        warn_echo "Agent-CLIs unvollständig – Dodaios selbst ist davon NICHT betroffen."
+    chmod 0644 "/tmp/${name}-install.sh"
+    echo "== $name: Installation startet (Download des Binaries kann dauern)"
+    # 45 min: der Claude-Download lief im CT mehrfach in 10-30-min-Grenzen.
+    # rc VOR dem Test abfangen – `if ! cmd; then rc=$?` saehe nur die Negation (0).
+    local rc=0
+    timeout 2700 runuser -u "$APP_USER" -- env ${AGENT_ENV} ${extra} \
+            sh -c "cd \"\$HOME\" && ${interp} /tmp/${name}-install.sh" || rc=$?
+    rm -f "/tmp/${name}-install.sh"
+    if [ "$rc" -ne 0 ]; then
+        echo "!! $name: Installation fehlgeschlagen (Exit $rc)"
+        return 1
     fi
+    if [ ! -x "$bin" ]; then
+        echo "!! $name: Installer lief durch, Binary fehlt aber: $bin"
+        return 1
+    fi
+    ln -sfn "$bin" "/usr/local/bin/$(basename "$bin")"
+    echo "== $name: fertig ($("$bin" --version 2>/dev/null | head -n1 || echo unbekannt))"
+    return 0
+}
+
+install_one claude https://claude.ai/install.sh "${APP_HOME}/.local/bin/claude" bash || rc_all=1
+install_one codex  https://chatgpt.com/codex/install.sh "${APP_HOME}/.local/bin/codex" sh \
+    "CODEX_NON_INTERACTIVE=true" || rc_all=1
+
+if [ "$rc_all" -eq 0 ]; then
+    echo "== Agent-CLIs vollstaendig installiert."
+else
+    echo "!! Mindestens eine Agent-CLI fehlt. Nachholen:"
+    echo "   runuser -u ${APP_USER} -- bash -c 'curl -fsSL https://claude.ai/install.sh | bash'"
+    echo "   runuser -u ${APP_USER} -- bash -c 'curl -fsSL https://chatgpt.com/codex/install.sh | sh'"
+fi
+exit "$rc_all"
+AGENTEOF
+    sed -i "s|__APP_USER__|${APP_USER}|g; s|__APP_HOME__|${APP_HOME}|g" /usr/local/sbin/dodaios-install-agents
+    chmod 0755 /usr/local/sbin/dodaios-install-agents
+    ok_echo "Hintergrund-Job vorbereitet (/usr/local/sbin/dodaios-install-agents)"
 else
     echo "    --no-agents: Claude Code/Codex werden NICHT installiert."
 fi
@@ -807,11 +806,48 @@ TimeoutStopSec=30
 WantedBy=multi-user.target
 UNITEOF
 
+if [ "${WITH_AGENTS}" = "true" ]; then
+    # Agent-CLIs als eigener Oneshot-Job: detached (Type=oneshot + RemainAfterExit),
+    # damit kein langer Download einen systemd-Start blockiert (Grube 23: angehängter
+    # Main-Process hält sonst Projekt-/Unit-Locks und alle Folgebefehle warten).
+    cat > /etc/systemd/system/dodaios-agents.service <<UNITEOF
+[Unit]
+Description=Dodaios Agent-CLIs nachinstallieren (Claude Code + Codex, im Hintergrund)
+Documentation=https://github.com/${UPSTREAM_SLUG}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+ExecStart=/usr/local/sbin/dodaios-install-agents
+StandardOutput=append:/var/log/dodaios-agents.log
+StandardError=append:/var/log/dodaios-agents.log
+TimeoutStartSec=5400
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+fi
+
 systemctl daemon-reload
 systemctl enable dodaios >/dev/null 2>&1
 systemctl enable dodaios-ttyd >/dev/null 2>&1
 systemctl restart dodaios
 systemctl restart dodaios-ttyd
+if [ "${WITH_AGENTS}" = "true" ]; then
+    # NICHT enable: der Job soll den Boot nicht blockieren, nur jetzt einmal laufen.
+    # --no-block: startet den Job asynchron, der Installer wartet NICHT darauf.
+    if systemctl is-active --quiet dodaios-agents 2>/dev/null; then
+        echo "    Agent-Job läuft bereits – nicht erneut gestartet."
+    elif [ -x "${APP_HOME}/.local/bin/claude" ] && [ -x "${APP_HOME}/.local/bin/codex" ]; then
+        echo "    Beide Agent-CLIs sind schon installiert – Job nicht nötig."
+    else
+        : > /var/log/dodaios-agents.log
+        systemctl start --no-block dodaios-agents
+        ok_echo "Agent-CLI-Installation läuft im Hintergrund (log: /var/log/dodaios-agents.log)"
+    fi
+fi
 
 echo ">>> Warten auf Dodaios (127.0.0.1:${APP_PORT}/api/health) ..."
 CODE=""
@@ -1053,17 +1089,24 @@ verify_installation() {
         fi
     fi
 
-    # Agent-CLIs (nur wenn installiert)
+    # Agent-CLIs: laufen als Hintergrund-Job, dürfen die Installation NICHT aufhalten
     if $WITH_AGENTS; then
-        local bin v=""
+        local bin v="" agent_busy=""
+        agent_busy=$(pct exec "$ct_id" -- sh -c \
+            'systemctl is-active dodaios-agents 2>/dev/null || true' || true)
         for bin in claude codex; do
             v=$(pct exec "$ct_id" -- sh -c "timeout 60 /usr/local/bin/${bin} --version 2>/dev/null | head -n1" || true)
             if [[ -n "$v" ]]; then
                 ok "Agent-CLI ${bin}: ${v}"
+            elif [[ "$agent_busy" == "activating" || "$agent_busy" == "active" ]]; then
+                info "Agent-CLI ${bin} wird noch im Hintergrund installiert"
             else
-                warn "Agent-CLI ${bin} antwortet nicht auf --version (Login/Path prüfen)."
+                warn "Agent-CLI ${bin} fehlt – Webterminal: ${ONE_LINER} --status"
             fi
         done
+        if [[ "$agent_busy" == "activating" || "$agent_busy" == "active" ]]; then
+            info "Fortschritt: pct exec $ct_id -- tail -f /var/log/dodaios-agents.log"
+        fi
     fi
 
     # Autostart-Status (Reboot-Sicherheit)
@@ -1116,11 +1159,16 @@ print_summary() {
     echo -e "  ${CYAN}Erste Schritte:${NC}"
     echo "  1. Web-UI öffnen (Login oben) – der einmalige Setup-Assistent fragt"
     echo "     Sprache und mindestens EINEN Provider-Key (OpenAI/Anthropic/Gemini/"
-    echo "     OpenRouter; alternativ Ollama) – ohne Key kann der Supervisor nicht denken."
+    echo "     OpenRouter; alternativ Ollama). Die Keys traegt der Assistent bzw."
+    echo "     spaeter Settings → Provider DIREKT IN DER UI ein; sie landen im"
+    echo "     Keyring/Slotstore des App-Users (Fallback: /etc/dodaios/dodaios.env,"
+    echo "     dort per --api-key/--api-provider oder von Hand)."
     if $WITH_AGENTS; then
         echo "  2. Agenten-Login im Webterminal http://${ct_ip}:${TTYD_PORT}:"
         echo "       'claude' starten → OAuth/Paste-Code (Claude Pro/Max)"
         echo "       'codex login' → ChatGPT-Konto"
+        echo "     Die CLIs selbst installieren sich gerade im Hintergrund:"
+        echo "       pct exec ${CT_ID} -- tail -f /var/log/dodaios-agents.log"
     else
         echo "  2. Agent-CLIs bei Bedarf selbst nachziehen (Webterminal):"
         echo "       curl -fsSL https://claude.ai/install.sh | bash"

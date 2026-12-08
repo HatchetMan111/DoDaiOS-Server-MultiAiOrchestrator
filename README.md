@@ -36,7 +36,7 @@ bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DoDaiOS-S
 
 1. Erstellt einen **unprivilegierten LXC** (`dodaios`, Debian 13 bevorzugt, sonst 12; 2 vCPU / 4 GB RAM / 512 MB Swap / 16 GB Disk; DHCP; `onboot: 1`; nächste freie CT-ID ab 200, wählbar via `--id`).
 2. Läuft den **offiziellen Dodaios-Installer** als Benutzer `dodaios` mit `--headless --no-launch`, gepinnt auf **v6.1.1** (anderer Stand via `--ref`). `--update` folgt dem neuesten Release-Tag (nur Tags bringen die vorgebaute UI mit, `main` nicht). Die React-UI ist im Release vorgebaut → **kein Node im Container**.
-3. Installiert die **Claude Code**- und **Codex**-CLI über deren offizielle Installer als Benutzer `dodaios` (abschaltbar mit `--no-agents`). Weitere Agenten-CLIs zieht Dodaios bei Bedarf selbst nach.
+3. Startet die **Claude Code**- und **Codex**-CLI-Installation als **Hintergrund-Job** (`dodaios-agents.service`, `--no-agents` schaltet sie ab). Ein langsamer Download (~100 MB) hält die Installation **nie** auf — der Server ist vorher schon erreichbar. Fortschritt: `pct exec <CT-ID> -- tail -f /var/log/dodaios-agents.log`.
 4. Startet drei Services im Container (alle `Restart=always`, `enabled`):
    - `dodaios.service` – Dodaios headless auf `127.0.0.1:47821`
    - `nginx` – **Reverse-Proxy `0.0.0.0:8095 → 127.0.0.1:47821` mit HTTP-Basic-Auth**
@@ -45,7 +45,7 @@ bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DoDaiOS-S
 
 ## Erste Schritte
 
-1. **Web-UI öffnen:** `http://CT-IP:8095` (Basic-Auth aus der Summary). Der einmalige Setup-Assistent fragt Sprache und **mindestens einen Provider-Key** (OpenAI, Anthropic, Gemini, OpenRouter; alternativ Ollama). Ohne Key kann der Supervisor nicht arbeiten – alternativ den Key direkt bei der Installation mitgeben (`--api-key`/`--api-provider`).
+1. **Web-UI öffnen:** `http://CT-IP:8095` (Basic-Auth aus der Summary). Der einmalige Setup-Assistent fragt Sprache und **mindestens einen Provider-Key** (OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, LiteLLM, NVIDIA; alternativ Ollama). **Die Keys trägst du in der UI ein** — sie landen im Secret-Slotstore des App-Users. Alternativ vorab per `--api-key`/`--api-provider` oder in `/etc/dodaios/dodaios.env` (0600).
 2. **Agenten-Login** im Webterminal `http://CT-IP:8094`: `claude` starten → OAuth-Login; `codex login` → ChatGPT-Konto.
 3. **Projekte** nach `/home/dodaios/projects` klonen – die Agenten arbeiten **im Container** und sehen die Festplatten des Arbeits-PCs nicht.
 
