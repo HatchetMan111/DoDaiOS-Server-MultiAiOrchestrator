@@ -72,7 +72,7 @@ bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DoDaiOS-S
 pct exec <CT-ID> -- python3 -c 'import json;print(json.load(open("/home/dodaios/.dodaios/data/credentials.json"))["jarvis_control_api_key"])'
 ```
 
-Ablage ist der 0600-Credential-Store `<checkout>/data/credentials.json` (JSON-Schlüssel `jarvis_control_api_key`) — **nicht** `~/.dodaios-data/data/.control_api_key`. Der Key entsteht erst beim ersten Serverstart; vorher existiert die Datei nicht. Ändern: Wert in `JARVIS_CONTROL_API_KEY` (`/etc/dodaios/dodaios.env`) setzen und `systemctl restart dodaios`. In der UI steht er nur maskiert (`jctl_…abcd`).
+Der Installer fragt für den Key **Dodaios selbst** (`control_key.ensure_control_key()`) — das kennt Keyring, Datei und env in der richtigen Reihenfolge. Fallback-Ablagen, falls das venv fehlt: `<checkout>/data/.control_api_key` (0600, reiner Wert) oder `<checkout>/data/credentials.json` (JSON, Schlüssel `dodaios\0jarvis_control_api_key`). Der Key entsteht erst beim ersten Serverstart. Ändern: Wert in `JARVIS_CONTROL_API_KEY` (`/etc/dodaios/dodaios.env`) setzen und `systemctl restart dodaios`. In der UI steht er nur maskiert (`jctl_…abcd`).
 
 ## Optionen
 

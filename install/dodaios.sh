@@ -40,7 +40,7 @@
 set -Eeuo pipefail
 
 # ── Defaults ────────────────────────────────────────────────────────────────
-INSTALLER_VERSION="1.0.6"   # 1.0.6: Control-Key in Summary + --show-control-key (echter Ablageort credentials.json)
+INSTALLER_VERSION="1.0.7"   # 1.0.7: Control-Key autoritativ via Dodaios (Keyring/Datei/env), kein false-positive Fehler
 APP_NAME="dodaios"
 UPSTREAM_SLUG="Dodaios/Dodaios"
 PINNED_REF="v6.1.1"          # Release 2026-12-05 – Upstream-Stand beim Installer-Bau
@@ -997,23 +997,39 @@ read_ct_pw() {
 # keyring -> Datei -> env (JARVIS_CONTROL_API_KEY). Auf einem headless CT gibt es
 # keinen Keyring, also greift die Datei; der Wert entsteht beim ERSTEN Serverstart
 # (launcher.py: ensure_control_key()), nicht beim Installieren.
+# Liest den Control-Key. AUTORITATIV zuerst: Dodaios selbst fragen
+# (control_key.ensure_control_key) – die Funktion kennt Keyring, 0600-Datei und
+# env-Seed in der richtigen Reihenfolge. Nur wenn das nicht geht (z. B. venv
+# kaputt), Fallback auf die bekannten Ablagen. Echte Formate (lokal verifiziert):
+#   data/.control_api_key                     – 0600-Fallbackdatei, reiner Wert
+#   data/credentials.json                     – {"dodaios\0jarvis_control_api_key": "jctl_…"}
 print_control_key() {
     local ct_id="$1" out=""
-    out=$(pct exec "$ct_id" -- sh -c '
-        f=/home/'"${APP_USER}"'/.dodaios/data/credentials.json
-        [ -f "$f" ] || f=/home/'"${APP_USER}"'/.dodaios-data/data/credentials.json
-        if [ -f "$f" ]; then
-            python3 - "$f" <<EOF
+    out=$(pct exec "$ct_id" -- env APP_USER="${APP_USER}" bash -c '
+        H="/home/$APP_USER/.dodaios"
+        # 1. Autoritativ: Dodaios fragen (druckt nur den Key).
+        if [ -x "$H/.venv/bin/python" ]; then
+            HOME="/home/$APP_USER" "$H/.venv/bin/python" -c                 "from dodaios.core import control_key; print(control_key.ensure_control_key() or \"\")" 2>/dev/null | tail -n1 && exit 0
+        fi
+        # 2. Fallback: 0600-Datei
+        if [ -s "$H/data/.control_api_key" ]; then
+            cat "$H/data/.control_api_key"; exit 0
+        fi
+        # 3. Fallback: Credential-Store (keyring-File-Backend)
+        if [ -f "$H/data/credentials.json" ]; then
+            python3 - "$H/data/credentials.json" <<PYEOF
 import json,sys
 d=json.load(open(sys.argv[1],encoding="utf-8"))
-v=d.get("jarvis_control_api_key")
-if isinstance(v,dict): v=v.get("jarvis_control_api_key") or v.get("password")
-print(v or "")
-EOF
-        else
-            cat /home/'"${APP_USER}"'/.dodaios/data/.control_api_key 2>/dev/null
+for k,v in d.items():
+    if k.endswith("jarvis_control_api_key") or k=="jarvis_control_api_key":
+        if isinstance(v,dict):
+            v=v.get("jarvis_control_api_key") or v.get("password") or ""
+        print(v); break
+PYEOF
         fi
     ' 2>/dev/null | tail -n1 || true)
+    # Leerzeichen/Steuerzeichen weg, nur ein jctl_-Token behalten.
+    out=$(printf '%s' "$out" | tr -d '[:space:]' | grep -o 'jctl_[A-Za-z0-9_-]*' | head -n1 || true)
     echo "$out"
 }
 
@@ -1516,10 +1532,10 @@ do_show_control_key() {
         echo "$key"
         return 0
     fi
-    warn "Control-Key noch nicht erzeugt (Dienst lief noch nie?)."
-    info "Ablage: /home/${APP_USER}/.dodaios/data/credentials.json (Schlüssel jarvis_control_api_key, 0600)."
+    warn "Control-Key noch nicht ermittelbar (Dienst lief noch nie?)."
     info "Dienst starten und erneut abfragen: pct exec ${ct_id} -- systemctl restart dodaios"
-    return 1
+    info "Ablagen: ~/.dodaios/data/.control_api_key oder data/credentials.json"
+    return 0
 }
 
 # ── Main ───────────────────────────────────────────────────────────────────
@@ -1532,7 +1548,7 @@ if $UNINSTALL; then
 elif $UPDATE; then
     do_update
 elif $SHOW_CONTROL_KEY; then
-    do_show_control_key
+    do_show_control_key || true
 elif $STATUS_CHECK; then
     do_status
 else
